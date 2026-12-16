@@ -15,6 +15,16 @@ export function createPublicLicenseRouter(
   });
 
   router.post('/activate', rateLimiter, async (req, res: Response) => {
+    const currentStatus = await service.getStatus();
+    if (currentStatus.enabled && currentStatus.valid) {
+      return res.status(409).json({
+        code: 'LICENSE_ALREADY_ACTIVE',
+        message:
+          'Lisans zaten aktif. Lisans anahtarı yalnızca yönetici panelindeki Lisans sekmesinden değiştirilebilir.',
+        details: currentStatus,
+      });
+    }
+
     const body = (req.body ?? {}) as Record<string, unknown>;
     const expectedKey = typeof body.expectedKey === 'string' ? body.expectedKey.trim() : '';
 

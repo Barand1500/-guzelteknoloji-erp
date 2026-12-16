@@ -177,6 +177,7 @@ export interface LisansAyarKaydi {
   lastValidDomain?: string;
   lastValidKeyHash?: string;
   lastValidMeta?: LisansSonGecerliMeta;
+  lastValidStatus?: Record<string, unknown>;
 }
 
 export async function lisansAyariOku(): Promise<LisansAyarKaydi | null> {

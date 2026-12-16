@@ -15,17 +15,23 @@ const { appOlustur } = await import('../src/app.js');
 
 function createMemoryStorage(initial: LisansAyarKaydi | null = null): LicenseStorage & {
   getRaw(): LisansAyarKaydi | null;
+  getWriteCount(): number;
 } {
   let state: LisansAyarKaydi | null = initial ? structuredClone(initial) : null;
+  let writeCount = 0;
   return {
     async read() {
       return state ? structuredClone(state) : null;
     },
     async write(kayit) {
+      writeCount += 1;
       state = structuredClone(kayit);
     },
     getRaw() {
       return state;
+    },
+    getWriteCount() {
+      return writeCount;
     },
   };
 }
@@ -71,7 +77,7 @@ test('normalizeDomain ve resolveLicenseEnabled kurallari dogru calisir', () => {
   });
   assert.equal(parsed.enabled, true);
   assert.equal(parsed.domain, 'musteri.example.com');
-  assert.equal(parsed.cacheTtlSeconds, 15);
+  assert.equal(parsed.cacheTtlSeconds, 60);
   assert.equal(parsed.graceHours, 24);
   assert.equal(parsed.apiUrl, 'https://lic.guzelteknoloji.com/api/erisim/paket-kontrol');
 });
@@ -352,7 +358,129 @@ test('Grace mode: gecici sunucu cokmesinde 24 saat tolerans verir, acik redde ve
   assert.equal(denied.graceMode, false);
 });
 
-test('HTTP rotalari: koruma, activate, rate limit ve admin role kontrolu', async () => {
+test('Europe/Istanbul tarih sinirinda UTC yerine Istanbul gununu kullanir', async () => {
+  // 2026-06-01T21:30:00.000Z == UTC 2026-06-01, Istanbul (UTC+3) 2026-06-02 00:30
+  let currentTime = Date.parse('2026-06-01T21:30:00.000Z');
+  let startDate = '2026-06-02';
+  let endDate = '2026-06-02';
+
+  const fetchMock: typeof fetch = async () =>
+    jsonResponse({
+      basarili: true,
+      erisim_var: true,
+      veri: {
+        musteri: { unvan: 'TR Saat Firma' },
+        lisans: {
+          durum: 'aktif',
+          lisans_anahtari: 'TR-KEY',
+          baslangic_tarihi: startDate,
+          bitis_tarihi: endDate,
+          suresiz: 0,
+        },
+      },
+    });
+
+  const service = new LicenseService({
+    config: baseConfig({ apiKey: 'api-key', expectedKey: 'TR-KEY' }),
+    storage: createMemoryStorage(),
+    fetchImpl: fetchMock,
+    now: () => currentTime,
+  });
+
+  // Istanbul'da 2 Haziran oldugu icin 2 Haziran baslangicli lisans gecerli
+  const startedInTr = await service.getStatus({ forceRefresh: true });
+  assert.equal(startedInTr.valid, true);
+
+  // Bitis 1 Haziran ise Istanbul'da 2 Haziran'a gecildigi icin suresi dolmus sayilir
+  startDate = '2026-05-01';
+  endDate = '2026-06-01';
+  const expiredInTr = await service.getStatus({ forceRefresh: true });
+  assert.equal(expiredInTr.valid, false);
+  assert.equal(expiredInTr.reason, 'EXPIRED');
+
+  // 2026-06-01T20:30:00.000Z == Istanbul 2026-06-01 23:30
+  currentTime = Date.parse('2026-06-01T20:30:00.000Z');
+  const stillValidInTr = await service.getStatus({ forceRefresh: true });
+  assert.equal(stillValidInTr.valid, true);
+
+  startDate = '2026-06-02';
+  endDate = '2026-07-01';
+  const notStartedInTr = await service.getStatus({ forceRefresh: true });
+  assert.equal(notStartedInTr.valid, false);
+  assert.equal(notStartedInTr.reason, 'NOT_STARTED');
+});
+
+test('DB grace period 15 dk throttling ile yazilir ve sunucu restart sonrasi devam eder', async () => {
+  let currentTime = Date.parse('2026-06-01T10:00:00.000Z');
+  let unreachable = false;
+
+  const fetchMock: typeof fetch = async () => {
+    if (unreachable) throw new Error('ECONNREFUSED');
+    return jsonResponse({
+      basarili: true,
+      erisim_var: true,
+      veri: {
+        musteri: { unvan: 'Persist Firma' },
+        lisans: {
+          durum: 'aktif',
+          lisans_anahtari: 'PERSIST-KEY',
+          suresiz: 1,
+        },
+      },
+    });
+  };
+
+  const storage = createMemoryStorage({ expectedKey: 'PERSIST-KEY' });
+  const service1 = new LicenseService({
+    config: baseConfig({ apiKey: 'api-key', cacheTtlSeconds: 60, graceHours: 24 }),
+    storage,
+    fetchImpl: fetchMock,
+    now: () => currentTime,
+  });
+
+  // Ilk kontrolde DB'ye yazar
+  const s1 = await service1.getStatus();
+  assert.equal(s1.valid, true);
+  assert.equal(storage.getWriteCount(), 1);
+  assert.ok(storage.getRaw()?.lastValidStatus);
+
+  // 5 dk sonra forceRefresh: RAM guncellenir ama 15 dk dolmadigi icin DB'ye tekrar yazmaz
+  currentTime += 5 * 60 * 1000;
+  const s2 = await service1.getStatus({ forceRefresh: true });
+  assert.equal(s2.valid, true);
+  assert.equal(storage.getWriteCount(), 1);
+
+  // 16 dk sonra (toplam 21 dk): 15 dk esigi asildigi icin DB'ye yazar
+  currentTime += 16 * 60 * 1000;
+  const s3 = await service1.getStatus({ forceRefresh: true });
+  assert.equal(s3.valid, true);
+  assert.equal(storage.getWriteCount(), 2);
+
+  // Sunucu yeniden baslar (yeni LicenseService, RAM bos) ve lic sunucusu cokmustur
+  unreachable = true;
+  currentTime += 2 * 60 * 60 * 1000;
+  const service2 = new LicenseService({
+    config: baseConfig({ apiKey: 'api-key', cacheTtlSeconds: 60, graceHours: 24 }),
+    storage,
+    fetchImpl: fetchMock,
+    now: () => currentTime,
+  });
+
+  const restartedGrace = await service2.getStatus();
+  assert.equal(restartedGrace.valid, true);
+  assert.equal(restartedGrace.graceMode, true);
+  assert.equal(restartedGrace.companyName, 'Persist Firma');
+
+  // verifyAndSaveKey 15 dk gecmeden bile hemen DB'ye yazar
+  unreachable = false;
+  currentTime += 60 * 1000;
+  const saved = await service2.verifyAndSaveKey('PERSIST-KEY');
+  assert.equal(saved.valid, true);
+  assert.equal(storage.getWriteCount(), 3);
+});
+
+test('HTTP rotalari: koruma, activate, 409 aktif koruma, rate limit ve admin role kontrolu', async () => {
+  let remoteKey = 'DOGRU-KEY';
   const storage = createMemoryStorage();
   const service = new LicenseService({
     config: baseConfig({
@@ -368,7 +496,7 @@ test('HTTP rotalari: koruma, activate, rate limit ve admin role kontrolu', async
           musteri: { unvan: 'HTTP Test Firma' },
           lisans: {
             durum: 'aktif',
-            lisans_anahtari: 'DOGRU-KEY',
+            lisans_anahtari: remoteKey,
             suresiz: 1,
           },
         },
@@ -432,6 +560,17 @@ test('HTTP rotalari: koruma, activate, rate limit ve admin role kontrolu', async
     assert.equal(goodActBody.valid, true);
     assert.equal(storage.getRaw()?.expectedKey, 'DOGRU-KEY');
 
+    // Lisans zaten aktifken public activate 409 LICENSE_ALREADY_ACTIVE doner
+    const alreadyActiveAct = await fetch(`${base}/api/public/license/activate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ expectedKey: 'BASKA-KEY' }),
+    });
+    assert.equal(alreadyActiveAct.status, 409);
+    const alreadyActiveBody = (await alreadyActiveAct.json()) as { code?: string };
+    assert.equal(alreadyActiveBody.code, 'LICENSE_ALREADY_ACTIVE');
+    assert.equal(storage.getRaw()?.expectedKey, 'DOGRU-KEY');
+
     // Admin /license/info yetki kontrolleri
     const noAuth = await fetch(`${base}/api/license/info`);
     assert.equal(noAuth.status, 401);
@@ -458,8 +597,18 @@ test('HTTP rotalari: koruma, activate, rate limit ve admin role kontrolu', async
     assert.equal(badPut.status, 400);
     assert.equal(storage.getRaw()?.expectedKey, 'DOGRU-KEY');
 
-    // Rate limit: ilk 2 deneme yapildi (badAct + goodAct), 8 deneme daha 200/400 doner, 11. deneme 429 doner
-    for (let i = 0; i < 8; i += 1) {
+    // Aktifken admin PUT /api/license/info ile gecerli yeni anahtar guncellenebilir
+    remoteKey = 'YENI-DOGRU-KEY';
+    const goodPut = await fetch(`${base}/api/license/info`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', 'x-test-role': 'SUPER_ADMIN' },
+      body: JSON.stringify({ expectedKey: 'YENI-DOGRU-KEY' }),
+    });
+    assert.equal(goodPut.status, 200);
+    assert.equal(storage.getRaw()?.expectedKey, 'YENI-DOGRU-KEY');
+
+    // Rate limit: ilk 3 deneme yapildi (badAct + goodAct + alreadyActiveAct), 7 deneme daha 429 disi doner, 11. deneme 429 doner
+    for (let i = 0; i < 7; i += 1) {
       const r = await fetch(`${base}/api/public/license/activate`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },

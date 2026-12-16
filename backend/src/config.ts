@@ -40,7 +40,7 @@ export function resolveLicenseEnabled(env: NodeJS.ProcessEnv): boolean {
 
 export function parseLicenseConfig(env: NodeJS.ProcessEnv): LicenseConfig {
   const ttlRaw = Number(env.LICENSE_CACHE_TTL_SECONDS);
-  const cacheTtlSeconds = Number.isFinite(ttlRaw) && ttlRaw > 0 ? ttlRaw : 15;
+  const cacheTtlSeconds = Number.isFinite(ttlRaw) && ttlRaw > 0 ? ttlRaw : 60;
 
   const graceRaw = Number(env.LICENSE_GRACE_HOURS);
   const graceHours = Number.isFinite(graceRaw) && graceRaw >= 0 ? graceRaw : 24;

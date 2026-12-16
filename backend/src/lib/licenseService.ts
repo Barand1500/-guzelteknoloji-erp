@@ -48,6 +48,8 @@ export interface VerifyAndSaveResult {
 const JWT_CACHE_MS = 20 * 60 * 60 * 1000;
 const REQUEST_TIMEOUT_MS = 10_000;
 const GRACE_CACHE_TTL_MS = 5_000;
+const GRACE_PERSIST_INTERVAL_MS = 15 * 60 * 1000;
+export const ISTANBUL_TIMEZONE = 'Europe/Istanbul';
 
 interface RemoteCheckOutcome {
   reachable: boolean;
@@ -91,26 +93,38 @@ function isUnlimitedValue(val: unknown): boolean {
   return val === 1 || val === true || val === '1' || val === 'true';
 }
 
-function parseStartTimeMs(raw: string | null): number | null {
-  if (!raw) return null;
-  const s = raw.trim();
-  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) {
-    const ms = Date.parse(`${s}T00:00:00.000Z`);
-    return Number.isNaN(ms) ? null : ms;
-  }
-  const ms = Date.parse(s);
-  return Number.isNaN(ms) ? null : ms;
+const istanbulDateFormatter = new Intl.DateTimeFormat('en-CA', {
+  timeZone: ISTANBUL_TIMEZONE,
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+});
+
+export function getIstanbulDateString(ms: number): string {
+  const parts = istanbulDateFormatter.formatToParts(new Date(ms));
+  const year = parts.find((p) => p.type === 'year')?.value ?? '';
+  const month = parts.find((p) => p.type === 'month')?.value ?? '';
+  const day = parts.find((p) => p.type === 'day')?.value ?? '';
+  return `${year}-${month}-${day}`;
 }
 
-function parseEndTimeMs(raw: string | null): number | null {
+export function toIstanbulDateString(raw: string | null): string | null {
   if (!raw) return null;
   const s = raw.trim();
+  if (!s) return null;
   if (/^\d{4}-\d{2}-\d{2}$/.test(s)) {
-    const ms = Date.parse(`${s}T23:59:59.999Z`);
-    return Number.isNaN(ms) ? null : ms;
+    return s;
+  }
+  if (/(Z|[+-]\d{2}:?\d{2})$/i.test(s)) {
+    const ms = Date.parse(s);
+    return Number.isNaN(ms) ? null : getIstanbulDateString(ms);
+  }
+  const localMatch = s.match(/^(\d{4}-\d{2}-\d{2})[T\s]/);
+  if (localMatch?.[1]) {
+    return localMatch[1];
   }
   const ms = Date.parse(s);
-  return Number.isNaN(ms) ? null : ms;
+  return Number.isNaN(ms) ? null : getIstanbulDateString(ms);
 }
 
 function resolveOrigin(apiUrl: string): string {
@@ -199,9 +213,10 @@ function evaluateRecordTiming(
     };
   }
 
+  const todayTr = getIstanbulDateString(nowMs);
   const startsAt = pickStr(lic, 'baslangic_tarihi', 'baslangicTarihi', 'starts_at', 'startsAt');
-  const startMs = parseStartTimeMs(startsAt);
-  if (startMs !== null && startMs > nowMs) {
+  const startTr = toIstanbulDateString(startsAt);
+  if (startTr && startTr > todayTr) {
     return {
       ok: false,
       reason: 'NOT_STARTED',
@@ -212,8 +227,8 @@ function evaluateRecordTiming(
   const unlimited = isUnlimitedValue(lic.suresiz ?? lic.unlimited);
   if (!unlimited) {
     const expiresAt = pickStr(lic, 'bitis_tarihi', 'bitisTarihi', 'expires_at', 'expiresAt');
-    const endMs = parseEndTimeMs(expiresAt);
-    if (endMs !== null && endMs < nowMs) {
+    const endTr = toIstanbulDateString(expiresAt);
+    if (endTr && endTr < todayTr) {
       return {
         ok: false,
         reason: 'EXPIRED',
@@ -237,6 +252,14 @@ export class LicenseService {
 
   private jwtToken: string | null = null;
   private jwtExpiresAt = 0;
+
+  private ramLastValid: {
+    atMs: number;
+    domain: string;
+    keyHash: string;
+    meta: LisansSonGecerliMeta;
+  } | null = null;
+  private lastGracePersistMs = 0;
 
   constructor(options: LicenseServiceOptions) {
     this.cfg = options.config;
@@ -568,26 +591,73 @@ export class LicenseService {
     };
   }
 
+  private metaFromStoredStatus(
+    stored: LisansAyarKaydi,
+    fallbackDomain: string
+  ): LisansSonGecerliMeta {
+    if (stored.lastValidMeta) return stored.lastValidMeta;
+    const rawStatus = asRecord(stored.lastValidStatus);
+    if (!rawStatus) return emptyMeta(fallbackDomain);
+    return {
+      companyName: pickStr(rawStatus, 'companyName'),
+      packageName: pickStr(rawStatus, 'packageName'),
+      productName: pickStr(rawStatus, 'productName'),
+      domain: pickStr(rawStatus, 'domain') ?? fallbackDomain,
+      startsAt: pickStr(rawStatus, 'startsAt'),
+      expiresAt: pickStr(rawStatus, 'expiresAt'),
+      unlimited: rawStatus.unlimited === true,
+    };
+  }
+
   private checkGraceFallback(
     stored: LisansAyarKaydi | null,
     expectedKey: string,
     domain: string,
     nowMs: number
   ): LicenseStatusSummary | null {
-    if (this.cfg.graceHours <= 0 || !stored?.lastValidAt) {
+    if (this.cfg.graceHours <= 0) {
+      return null;
+    }
+
+    const graceWindowMs = this.cfg.graceHours * 60 * 60 * 1000;
+    const expectedKeyHash = hashKey(expectedKey);
+
+    if (
+      this.ramLastValid &&
+      this.ramLastValid.domain === domain &&
+      this.ramLastValid.keyHash === expectedKeyHash &&
+      nowMs - this.ramLastValid.atMs <= graceWindowMs
+    ) {
+      return this.buildSummary({
+        enabled: this.cfg.enabled,
+        valid: true,
+        reason: 'GRACE_MODE',
+        message: 'Lisans sunucusuna geçici olarak ulaşılamadı; son geçerli lisans tolerans modunda kullanılıyor.',
+        meta: this.ramLastValid.meta,
+        checkedAt: new Date(nowMs).toISOString(),
+        graceMode: true,
+      });
+    }
+
+    if (!stored?.lastValidAt) {
       return null;
     }
 
     const lastValidMs = Date.parse(stored.lastValidAt);
     if (Number.isNaN(lastValidMs)) return null;
-
-    const graceWindowMs = this.cfg.graceHours * 60 * 60 * 1000;
     if (nowMs - lastValidMs > graceWindowMs) return null;
 
     if (normalizeDomain(stored.lastValidDomain) !== domain) return null;
-    if (stored.lastValidKeyHash !== hashKey(expectedKey)) return null;
+    if (stored.lastValidKeyHash !== expectedKeyHash) return null;
 
-    const meta = stored.lastValidMeta ?? emptyMeta(domain);
+    const meta = this.metaFromStoredStatus(stored, domain);
+    this.ramLastValid = {
+      atMs: lastValidMs,
+      domain,
+      keyHash: expectedKeyHash,
+      meta,
+    };
+
     return this.buildSummary({
       enabled: this.cfg.enabled,
       valid: true,
@@ -665,14 +735,41 @@ export class LicenseService {
       });
 
       if (outcome.valid) {
-        const nextRecord: LisansAyarKaydi = {
-          ...(stored ?? {}),
-          lastValidAt: checkedAt,
-          lastValidDomain: domain,
-          lastValidKeyHash: hashKey(expectedKey),
-          lastValidMeta: outcome.meta,
+        const keyHash = hashKey(expectedKey);
+        this.ramLastValid = {
+          atMs: nowMs,
+          domain,
+          keyHash,
+          meta: outcome.meta,
         };
-        await this.storage.write(nextRecord);
+
+        const storedLastValidMs = stored?.lastValidAt ? Date.parse(stored.lastValidAt) : NaN;
+        const lastPersistedMs = Math.max(
+          this.lastGracePersistMs,
+          Number.isNaN(storedLastValidMs) ? 0 : storedLastValidMs
+        );
+        const shouldPersist =
+          !stored?.lastValidAt ||
+          normalizeDomain(stored.lastValidDomain) !== domain ||
+          stored.lastValidKeyHash !== keyHash ||
+          nowMs - lastPersistedMs >= GRACE_PERSIST_INTERVAL_MS;
+
+        if (shouldPersist) {
+          const nextRecord: LisansAyarKaydi = {
+            ...(stored ?? {}),
+            lastValidAt: checkedAt,
+            lastValidDomain: domain,
+            lastValidKeyHash: keyHash,
+            lastValidMeta: outcome.meta,
+            lastValidStatus: summary as unknown as Record<string, unknown>,
+          };
+          try {
+            await this.storage.write(nextRecord);
+            this.lastGracePersistMs = nowMs;
+          } catch {
+            // Periyodik tolerans yazimi basarisiz olsa da gecerli lisans yanitini dusurme
+          }
+        }
       }
 
       this.cachedResult = summary;
@@ -803,16 +900,7 @@ export class LicenseService {
         return { valid: false, status, info: { ...status, expectedKey: currentKey } };
       }
 
-      const nextRecord: LisansAyarKaydi = {
-        ...(stored ?? {}),
-        expectedKey,
-        lastValidAt: checkedAt,
-        lastValidDomain: domain,
-        lastValidKeyHash: hashKey(expectedKey),
-        lastValidMeta: outcome.meta,
-      };
-      await this.storage.write(nextRecord);
-
+      const keyHash = hashKey(expectedKey);
       const status = this.buildSummary({
         enabled: this.cfg.enabled,
         valid: true,
@@ -823,6 +911,24 @@ export class LicenseService {
         graceMode: false,
       });
 
+      const nextRecord: LisansAyarKaydi = {
+        ...(stored ?? {}),
+        expectedKey,
+        lastValidAt: checkedAt,
+        lastValidDomain: domain,
+        lastValidKeyHash: keyHash,
+        lastValidMeta: outcome.meta,
+        lastValidStatus: status as unknown as Record<string, unknown>,
+      };
+      await this.storage.write(nextRecord);
+
+      this.ramLastValid = {
+        atMs: nowMs,
+        domain,
+        keyHash,
+        meta: outcome.meta,
+      };
+      this.lastGracePersistMs = nowMs;
       this.cachedResult = status;
       this.cacheExpiresAt = nowMs + this.cfg.cacheTtlSeconds * 1000;
 
