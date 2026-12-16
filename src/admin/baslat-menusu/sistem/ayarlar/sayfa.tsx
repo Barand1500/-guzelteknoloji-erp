@@ -2,8 +2,10 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useModulAksiyonlari, useAdminLogMesaji } from '@/kancalar/useModulAksiyonlari';
 import { logMesaj } from '@/admin/ortak/logMesajiYardimci';
 import { useAdminAksiyon } from '@/baglamlar/AdminAksiyonContext';
+import { useAuth } from '@/baglamlar/AuthContext';
 import { useAdminSayfaBildirimi } from '@/kancalar/useAdminSayfaBildirimi';
 import { usePanelDil } from '@/baglamlar/PanelDilContext';
+import { lisansAdminMi } from '@/admin/ortak/panelRolYardimci';
 import { SistemSekmeCubugu } from '@/admin/baslat-menusu/sistem/ayarlar/bilesenler/SistemSekmeCubugu';
 import {
   PanelDilSekme,
@@ -33,6 +35,7 @@ import { sagTikAyarlariYayinla } from '@/admin/baslat-menusu/sistem/ayarlar/yard
 import { varsayilanAyarlarYayinla } from '@/admin/baslat-menusu/sistem/ayarlar/varsayilanAyarlar';
 import { panelGorunumYayinla } from '@/admin/baslat-menusu/sistem/ayarlar/panelGorunum';
 import { SistemGorunumSekme } from '@/admin/baslat-menusu/sistem/ayarlar/bilesenler/SistemGorunumSekme';
+import { SistemLisansSekme } from '@/admin/baslat-menusu/sistem/ayarlar/bilesenler/SistemLisansSekme';
 import { AyarlarSekmeIkon } from '@/admin/baslat-menusu/sistem/ayarlar/bilesenler/AyarlarSekmeIkon';
 import { siteVerisiGuncellendiYayinla } from '@/araclar/siteVerisiOlaylari';
 import './ayarlar.css';
@@ -45,6 +48,7 @@ function SekmeIcerik({
   siteAdi,
   onSiteAktifDegis,
   siteAktifIslemde,
+  adminMi,
 }: {
   sekme: SistemSekmeId;
   form: SistemAyarlariForm;
@@ -53,6 +57,7 @@ function SekmeIcerik({
   siteAdi: string;
   onSiteAktifDegis: (aktif: boolean) => void;
   siteAktifIslemde: boolean;
+  adminMi: boolean;
 }) {
   switch (sekme) {
     case 'genel':
@@ -80,10 +85,18 @@ function SekmeIcerik({
       return <SistemEklentiSekme />;
     case 'sagTik':
       return <SagTikPaneliYonetimSekme form={form} onChange={onChange} />;
+    case 'lisans':
+      return adminMi ? <SistemLisansSekme /> : null;
   }
 }
 
 export function SistemAyarlariSayfasi() {
+  const { kullanici } = useAuth();
+  const adminMi = lisansAdminMi(kullanici?.rol);
+  const gorunurSekmeler = useMemo(
+    () => (adminMi ? SISTEM_SEKMELER : SISTEM_SEKMELER.filter((s) => s.id !== 'lisans')),
+    [adminMi]
+  );
   const logMesajiAyarla = useAdminLogMesaji();
   const { dilAyarla, cevirileriAyarla } = usePanelDil();
   const { basariBildir, hataBildir } = useAdminSayfaBildirimi();
@@ -186,23 +199,28 @@ export function SistemAyarlariSayfasi() {
 
   useModulAksiyonlari({ kaydet }, { kaydet: kirli && !kaydediliyor }, kirli);
 
+  useEffect(() => {
+    if (sekme === 'lisans' && !adminMi) {
+      setSekme('genel');
+    }
+  }, [sekme, adminMi]);
+
   const sekmeDegistir = useCallback((yeni: SistemSekmeId) => {
     if (yeni === sekme) return;
-    const eskiIdx = SISTEM_SEKMELER.findIndex((s) => s.id === sekme);
-    const yeniIdx = SISTEM_SEKMELER.findIndex((s) => s.id === yeni);
+    if (yeni === 'lisans' && !adminMi) return;
+    const eskiIdx = gorunurSekmeler.findIndex((s) => s.id === sekme);
+    const yeniIdx = gorunurSekmeler.findIndex((s) => s.id === yeni);
     if (eskiIdx >= 0 && yeniIdx >= 0) {
       setSekmeYonu(yeniIdx > eskiIdx ? 'ileri' : 'geri');
     }
     setSekme(yeni);
-  }, [sekme]);
-
-  const aktifSekme = SISTEM_SEKMELER.find((s) => s.id === sekme);
+  }, [sekme, adminMi, gorunurSekmeler]);
 
   if (yukleniyor) return <YukleniyorDurumu mesaj="Sistem ayarları yükleniyor..." />;
 
   return (
     <AdminModulKabuk
-      ustAksiyon={<SistemSekmeCubugu aktif={sekme} onDegistir={sekmeDegistir} />}
+      ustAksiyon={<SistemSekmeCubugu aktif={sekme} onDegistir={sekmeDegistir} sekmeler={gorunurSekmeler} />}
     >
       <div className="ap-ayarlar-sayfa">
         <div className={`ap-ayarlar-icerik ap-ayarlar-icerik--${sekmeYonu}`} key={sekme}>
@@ -224,6 +242,7 @@ export function SistemAyarlariSayfasi() {
                     {sekme === 'script' && 'Head ve body script enjeksiyonları'}
                     {sekme === 'eklentiler' && 'Katalog eklentileri kurulum ve yönetim'}
                     {sekme === 'sagTik' && 'Sağ tık menüsü öğeleri ve davranışı'}
+                    {sekme === 'lisans' && 'Harici lisans durumu ve lisans anahtarı yönetimi'}
                   </p>
                 </div>
               </div>
@@ -237,6 +256,7 @@ export function SistemAyarlariSayfasi() {
                 siteAdi={siteAdi}
                 onSiteAktifDegis={siteAktifToggle}
                 siteAktifIslemde={kaydediliyor}
+                adminMi={adminMi}
               />
             </div>
           </div>

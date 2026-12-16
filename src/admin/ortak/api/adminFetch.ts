@@ -1,4 +1,5 @@
 import { authOfflineMi, tokenAl } from '@/admin/ortak/api/authApi';
+import { checkLicenseInvalidResponse } from '@/admin/ortak/api/licenseApi';
 import { jsonYanitOku } from '@/araclar/jsonFetch';
 import { BACKEND_YOK } from '@/yapilandirma/uygulama';
 import { offlineAdminYanit } from './offlineAdminYanit';
@@ -39,15 +40,21 @@ export async function adminJsonFetch<T>(path: string, init?: RequestInit): Promi
   offlinePanelDeposuTemizle();
 
   const yanit = await fetch(`${API_URL}/admin${path}`, init);
-  const veri = await jsonYanitOku<{ mesaj?: string; hatalar?: Record<string, string[] | undefined> }>(yanit);
+  const veri = await jsonYanitOku<{
+    mesaj?: string;
+    message?: string;
+    code?: string;
+    hatalar?: Record<string, string[] | undefined>;
+  }>(yanit);
   if (!yanit.ok) {
+    checkLicenseInvalidResponse(yanit, veri);
     const hatalar = veri.hatalar as Record<string, string[] | undefined> | undefined;
     const detay = hatalar
       ? Object.entries(hatalar)
           .flatMap(([alan, liste]) => (liste ?? []).map((m) => `${alan}: ${m}`))
           .join(' · ')
       : '';
-    const mesaj = veri.mesaj ?? 'Islem basarisiz';
+    const mesaj = veri.message ?? veri.mesaj ?? 'Islem basarisiz';
     throw new Error(adminApiHataMesaji(path, yanit.status, mesaj, detay));
   }
   return veri as T;

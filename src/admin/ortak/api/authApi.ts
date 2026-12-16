@@ -6,6 +6,7 @@ import type {
   OturumSecenekleriYanit,
 } from '@/admin/ortak/tipler/admin';
 import { jsonYanitOku } from '@/araclar/jsonFetch';
+import { checkLicenseInvalidResponse } from '@/admin/ortak/api/licenseApi';
 import { BACKEND_YOK } from '@/yapilandirma/uygulama';
 import {
   offlineGirisDogrula,
@@ -267,8 +268,11 @@ export async function oturumSecenekleriGetir(kullaniciKodu?: string): Promise<Ot
       authOfflineAyarla();
       return offlineOturumSecenekleriOlustur(kod);
     }
-    const veri = await jsonYanitOku<{ mesaj?: string } & OturumSecenekleriYanit>(yanit);
-    if (!yanit.ok) throw new Error(veri.mesaj ?? 'Oturum secenekleri alinamadi');
+    const veri = await jsonYanitOku<{ mesaj?: string; message?: string } & OturumSecenekleriYanit>(yanit);
+    if (!yanit.ok) {
+      checkLicenseInvalidResponse(yanit, veri);
+      throw new Error(veri.message ?? veri.mesaj ?? 'Oturum secenekleri alinamadi');
+    }
     return veri;
   } catch (err) {
     if (authApiKullanilamazMi(err)) {
@@ -309,8 +313,11 @@ export async function girisYap(form: GirisFormu): Promise<AuthYanit> {
       return { token: 'offline-token', kullanici: offlineAuthKullaniciOlustur(kayit) };
     }
 
-    const veri = await jsonYanitOku<{ mesaj?: string } & AuthYanit>(yanit);
-    if (!yanit.ok) throw new Error(veri.mesaj ?? 'Giris basarisiz');
+    const veri = await jsonYanitOku<{ mesaj?: string; message?: string } & AuthYanit>(yanit);
+    if (!yanit.ok) {
+      checkLicenseInvalidResponse(yanit, veri);
+      throw new Error(veri.message ?? veri.mesaj ?? 'Giris basarisiz');
+    }
     authOfflineTemizle();
     offlinePanelDeposuTemizle();
     return { ...veri, kullanici: kullaniciTercihleriEkle(veri.kullanici) };
@@ -355,8 +362,11 @@ export async function benGetir(): Promise<AuthKullanici> {
       return offlineAuthKullaniciOlustur(kayit);
     }
 
-    const veri = await jsonYanitOku<{ mesaj?: string; kullanici: AuthKullanici }>(yanit);
-    if (!yanit.ok) throw new Error(veri.mesaj ?? 'Oturum gecersiz');
+    const veri = await jsonYanitOku<{ mesaj?: string; message?: string; kullanici: AuthKullanici }>(yanit);
+    if (!yanit.ok) {
+      checkLicenseInvalidResponse(yanit, veri);
+      throw new Error(veri.message ?? veri.mesaj ?? 'Oturum gecersiz');
+    }
     return kullaniciTercihleriEkle(veri.kullanici);
   } catch (err) {
     if (authApiKullanilamazMi(err)) {
@@ -393,8 +403,11 @@ export async function profilGuncelle(form: ProfilGuncelleForm): Promise<AuthKull
     body: JSON.stringify(payload),
   });
 
-  const veri = await jsonYanitOku<{ mesaj?: string; kullanici: AuthKullanici }>(yanit);
-  if (!yanit.ok) throw new Error(veri.mesaj ?? 'Profil güncellenemedi');
+  const veri = await jsonYanitOku<{ mesaj?: string; message?: string; kullanici: AuthKullanici }>(yanit);
+  if (!yanit.ok) {
+    checkLicenseInvalidResponse(yanit, veri);
+    throw new Error(veri.message ?? veri.mesaj ?? 'Profil güncellenemedi');
+  }
   return veri.kullanici;
 }
 

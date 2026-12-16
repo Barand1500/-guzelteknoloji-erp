@@ -82,6 +82,13 @@ function IkonYollari({ ad }: { ad: AyarlarIkonAd }) {
           <path d="M10 19.5h4M9 21.5h6" {...s} />
         </>
       );
+    case 'lisans':
+      return (
+        <>
+          <circle cx="8" cy="15" r="4" {...s} />
+          <path d="M10.85 12.15 19 4M16 7l2.5 2.5M14 9l2 2" {...s} />
+        </>
+      );
     case 'robots':
       return (
         <>

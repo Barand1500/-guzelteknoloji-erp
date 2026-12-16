@@ -19,6 +19,7 @@ export const AYAR_ANAHTARLARI = {
   sagTikPaneli: 'sag_tik_paneli',
   panelGorunum: 'panel_gorunum',
   varsayilanAyarlar: 'varsayilan_ayarlar',
+  lisans: 'lisans',
 } as const;
 
 type AyarAnahtar = (typeof AYAR_ANAHTARLARI)[keyof typeof AYAR_ANAHTARLARI];
@@ -158,4 +159,36 @@ export async function ayarlariFormdanKaydet(form: Record<string, unknown>, firma
     ayarKaydet(firmaId, AYAR_ANAHTARLARI.varsayilanAyarlar, form.varsayilanAyarlar ?? {}),
     ayarKaydet(firmaId, AYAR_ANAHTARLARI.panelGorunum, form.panelGorunum ?? { rollerTasarim: 'yeni-renkli' }),
   ]);
+}
+
+export interface LisansSonGecerliMeta {
+  companyName: string | null;
+  packageName: string | null;
+  productName: string | null;
+  domain: string | null;
+  startsAt: string | null;
+  expiresAt: string | null;
+  unlimited: boolean;
+}
+
+export interface LisansAyarKaydi {
+  expectedKey?: string;
+  lastValidAt?: string;
+  lastValidDomain?: string;
+  lastValidKeyHash?: string;
+  lastValidMeta?: LisansSonGecerliMeta;
+}
+
+export async function lisansAyariOku(): Promise<LisansAyarKaydi | null> {
+  const kayit = await prisma.ayar.findUnique({
+    where: { firmaId_anahtar: { firmaId: PANEL_FIRMA_ID, anahtar: AYAR_ANAHTARLARI.lisans } },
+  });
+  if (!kayit || typeof kayit.deger !== 'object' || kayit.deger === null) {
+    return null;
+  }
+  return kayit.deger as LisansAyarKaydi;
+}
+
+export async function lisansAyariKaydet(kayit: LisansAyarKaydi): Promise<void> {
+  await ayarKaydet(PANEL_FIRMA_ID, AYAR_ANAHTARLARI.lisans, kayit);
 }

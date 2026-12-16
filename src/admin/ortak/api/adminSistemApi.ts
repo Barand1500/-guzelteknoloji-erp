@@ -1,5 +1,6 @@
 import { tokenAl } from '@/admin/ortak/api/authApi';
 import { adminHeaders, adminJsonFetch } from '@/admin/ortak/api/adminFetch';
+import { checkLicenseInvalidResponse } from '@/admin/ortak/api/licenseApi';
 import type { YedeklemeFormati } from '@/types/yedekleme';
 
 const API_URL = import.meta.env.VITE_API_URL ?? '/api';
@@ -84,7 +85,8 @@ export const adminYedekApi = {
 
     if (!yanit.ok) {
       const veri = await yanit.json().catch(() => ({}));
-      throw new Error((veri as { mesaj?: string }).mesaj ?? 'Yedek indirilemedi');
+      checkLicenseInvalidResponse(yanit, veri);
+      throw new Error((veri as { message?: string; mesaj?: string }).message ?? (veri as { mesaj?: string }).mesaj ?? 'Yedek indirilemedi');
     }
 
     const blob = await yanit.blob();
@@ -119,7 +121,8 @@ export const adminYedekApi = {
 
     if (!yanit.ok) {
       const veri = await yanit.json().catch(() => ({}));
-      throw new Error((veri as { mesaj?: string }).mesaj ?? 'Geri yukleme basarisiz');
+      checkLicenseInvalidResponse(yanit, veri);
+      throw new Error((veri as { message?: string; mesaj?: string }).message ?? (veri as { mesaj?: string }).mesaj ?? 'Geri yukleme basarisiz');
     }
   },
 };

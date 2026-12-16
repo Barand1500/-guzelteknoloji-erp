@@ -1,5 +1,6 @@
 import { adminHeaders, adminJsonFetch } from '@/admin/ortak/api/adminFetch';
 import { tokenAl } from '@/admin/ortak/api/authApi';
+import { checkLicenseInvalidResponse } from '@/admin/ortak/api/licenseApi';
 import type { EklentiKart } from '@/admin/ortak/tipler/eklenti';
 
 export async function eklentileriGetir(): Promise<EklentiKart[]> {
@@ -49,7 +50,8 @@ export async function eklentiZipYukle(dosya: File): Promise<void> {
     body: form,
   });
   if (!yanit.ok) {
-    const hata = (await yanit.json().catch(() => ({}))) as { mesaj?: string };
-    throw new Error(hata.mesaj ?? 'Eklenti yüklenemedi');
+    const hata = (await yanit.json().catch(() => ({}))) as { message?: string; mesaj?: string };
+    checkLicenseInvalidResponse(yanit, hata);
+    throw new Error(hata.message ?? hata.mesaj ?? 'Eklenti yüklenemedi');
   }
 }

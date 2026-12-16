@@ -1,7 +1,10 @@
 import cors from 'cors';
 import express from 'express';
-import type { NextFunction, Request, Response } from 'express';
+import type { Request, RequestHandler, Response } from 'express';
 import { config } from './config.js';
+import { licenseService, type LicenseService } from './lib/licenseService.js';
+import { createLicenseGuard } from './middleware/license.js';
+import { createAdminLicenseRouter, createPublicLicenseRouter } from './routes/license.js';
 import authRouter from './routes/auth.js';
 import bildirimlerRouter from './routes/bildirimler.js';
 import eklentilerRouter from './routes/eklentiler.js';
@@ -19,8 +22,15 @@ import datagridDemoRouter from './routes/datagrid-demo.js';
 import belgelerRouter from './routes/belgeler.js';
 import kullaniciAyarlariRouter from './routes/kullanici-ayarlari.js';
 
-export function appOlustur() {
+export interface AppOlusturSecenekleri {
+  licenseService?: LicenseService;
+  authMiddleware?: RequestHandler;
+  activateRateLimiter?: RequestHandler;
+}
+
+export function appOlustur(secenekler?: AppOlusturSecenekleri) {
   const app = express();
+  const aktifLicenseService = secenekler?.licenseService ?? licenseService;
 
   app.use(
     cors({
@@ -43,6 +53,23 @@ export function appOlustur() {
   // Nginx proxy_pass /api on ekini dusururse (proxy_pass ...:3006/;) health yine calissin
   app.get('/health', saglikYaniti);
 
+  const publicLicenseRouter = createPublicLicenseRouter(
+    aktifLicenseService,
+    secenekler?.activateRateLimiter
+  );
+  app.use('/api/public/license', publicLicenseRouter);
+  app.use('/public/license', publicLicenseRouter);
+
+  // Healthcheck ve /public/license* disindaki tum API rotalari lisans kontrolunden gecer
+  app.use(createLicenseGuard(aktifLicenseService));
+
+  const adminLicenseRouter = createAdminLicenseRouter(
+    aktifLicenseService,
+    secenekler?.authMiddleware
+  );
+  app.use('/api/license', adminLicenseRouter);
+  app.use('/license', adminLicenseRouter);
+
   const admin = express.Router();
   admin.use('/auth', authRouter);
   admin.use('/kullanicilar', kullanicilarRouter);
@@ -59,6 +86,7 @@ export function appOlustur() {
   admin.use('/datagrid-demo', datagridDemoRouter);
   admin.use('/belgeler', belgelerRouter);
   admin.use('/kullanici-ayarlari', kullaniciAyarlariRouter);
+  admin.use('/license', adminLicenseRouter);
   admin.use('/', legacyStubsRouter);
 
   app.use('/api/admin', admin);

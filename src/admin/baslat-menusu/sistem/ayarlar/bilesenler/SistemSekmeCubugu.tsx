@@ -6,13 +6,18 @@ import { AyarlarSekmeIkon } from '@/admin/baslat-menusu/sistem/ayarlar/bilesenle
 interface SistemSekmeCubuguProps {
   aktif: SistemSekmeId;
   onDegistir: (id: SistemSekmeId) => void;
+  sekmeler?: { id: SistemSekmeId; ad: string }[];
 }
 
-function sekmeIndeksi(id: SistemSekmeId): number {
-  return SISTEM_SEKMELER.findIndex((s) => s.id === id);
+function sekmeIndeksi(sekmeler: { id: SistemSekmeId; ad: string }[], id: SistemSekmeId): number {
+  return sekmeler.findIndex((s) => s.id === id);
 }
 
-export function SistemSekmeCubugu({ aktif, onDegistir }: SistemSekmeCubuguProps) {
+export function SistemSekmeCubugu({
+  aktif,
+  onDegistir,
+  sekmeler = SISTEM_SEKMELER,
+}: SistemSekmeCubuguProps) {
   const konteynerRef = useRef<HTMLDivElement>(null);
   const oncekiAktifRef = useRef(aktif);
   const [gosterge, setGosterge] = useState({ sol: 0, genislik: 0 });
@@ -48,8 +53,8 @@ export function SistemSekmeCubugu({ aktif, onDegistir }: SistemSekmeCubuguProps)
 
   const sekmeTikla = (id: SistemSekmeId) => {
     if (id === aktif) return;
-    const eski = sekmeIndeksi(aktif);
-    const yeni = sekmeIndeksi(id);
+    const eski = sekmeIndeksi(sekmeler, aktif);
+    const yeni = sekmeIndeksi(sekmeler, id);
     if (eski >= 0 && yeni >= 0) {
       setYon(yeni > eski ? 'ileri' : 'geri');
     }
@@ -64,7 +69,7 @@ export function SistemSekmeCubugu({ aktif, onDegistir }: SistemSekmeCubuguProps)
           aria-hidden
           style={{ transform: `translateX(${gosterge.sol}px)`, width: gosterge.genislik }}
         />
-        {SISTEM_SEKMELER.map((s) => {
+        {sekmeler.map((s) => {
           const secili = aktif === s.id;
           return (
             <button

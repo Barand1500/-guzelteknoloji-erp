@@ -91,7 +91,17 @@ export interface SistemAyarlariForm {
   panelGorunum: PanelGorunumAyarlari;
 }
 
-export type SistemSekmeId = 'genel' | 'gorunum' | 'bakim' | 'sayfa404' | 'dil' | 'guvenlik' | 'script' | 'sagTik' | 'eklentiler';
+export type SistemSekmeId =
+  | 'genel'
+  | 'gorunum'
+  | 'bakim'
+  | 'sayfa404'
+  | 'dil'
+  | 'guvenlik'
+  | 'script'
+  | 'sagTik'
+  | 'eklentiler'
+  | 'lisans';
 
 export const SISTEM_SEKMELER: { id: SistemSekmeId; ad: string }[] = [
   { id: 'genel', ad: 'Genel' },
@@ -103,6 +113,7 @@ export const SISTEM_SEKMELER: { id: SistemSekmeId; ad: string }[] = [
   { id: 'script', ad: 'Script Ayarları' },
   { id: 'eklentiler', ad: 'Eklentiler' },
   { id: 'sagTik', ad: 'Sağ Tık Paneli' },
+  { id: 'lisans', ad: 'Lisans' },
 ];
 
 export const SEKME_BASLIK: Record<SistemSekmeId, string> = {
@@ -115,6 +126,7 @@ export const SEKME_BASLIK: Record<SistemSekmeId, string> = {
   script: 'Script Ayarları',
   eklentiler: 'Eklentiler',
   sagTik: 'Sağ Tık Paneli',
+  lisans: 'Lisans',
 };
 
 export const SEKME_ALT: Record<SistemSekmeId, string> = {
@@ -127,6 +139,7 @@ export const SEKME_ALT: Record<SistemSekmeId, string> = {
   script: 'Google Analytics ve özel script kodları',
   eklentiler: 'Site eklentilerini kur, etkinleştir veya kaldır',
   sagTik: 'Admin panel sağ tık menüsü öğeleri ve modül listesi',
+  lisans: 'Lisans durumu ve anahtar doğrulama',
 };
 
 export const PANEL_DILLERI: { kod: string; ad: string }[] = [
