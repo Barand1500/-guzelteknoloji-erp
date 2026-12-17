@@ -1,7 +1,7 @@
 import { Router, type RequestHandler, type Response } from 'express';
 import type { LicenseService } from '../lib/licenseService.js';
 import { authZorunlu, type AuthRequest } from '../middleware/auth.js';
-import { adminLisansErisimi, createActivateRateLimiter } from '../middleware/license.js';
+import { adminLisansErisimi, createActivateRateLimiter, extractClientIp } from '../middleware/license.js';
 
 export function createPublicLicenseRouter(
   service: LicenseService,
@@ -11,7 +11,10 @@ export function createPublicLicenseRouter(
 
   router.get('/', async (req, res: Response) => {
     const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
-    const status = await service.getStatus({ forceRefresh });
+    const status = await service.getStatus({
+      forceRefresh,
+      clientIp: extractClientIp(req),
+    });
     return res.json(status);
   });
 
@@ -58,8 +61,8 @@ export function createAdminLicenseRouter(
   const router = Router();
   router.use(authMiddleware, adminLisansErisimi);
 
-  router.get('/info', async (_req: AuthRequest, res: Response) => {
-    const info = await service.getAdminInfo();
+  router.get('/info', async (req: AuthRequest, res: Response) => {
+    const info = await service.getAdminInfo({ clientIp: extractClientIp(req) });
     return res.json(info);
   });
 

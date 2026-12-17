@@ -6,6 +6,29 @@ const API_URL = (import.meta.env.VITE_API_URL ?? '/api').replace(/\/$/, '');
 
 export const LICENSE_INVALID_EVENT = 'gt-license-invalid';
 
+export interface LicenseFeatures {
+  maxUsers: number | null;
+  minUsers: number | null;
+  demo: {
+    active: boolean;
+    days: number | null;
+    remainingDays: number | null;
+  };
+  security: {
+    enabled: boolean;
+    ipRestriction: boolean;
+    allowedIps: string[];
+    onlineVerification: boolean;
+    verificationPeriodDays: number | null;
+    macCheck: boolean;
+    maxDevices: number | null;
+  };
+}
+
+export interface LicenseUsage {
+  activeStaffCount: number;
+}
+
 export interface PublicLicenseStatus {
   enabled: boolean;
   valid: boolean;
@@ -20,10 +43,12 @@ export interface PublicLicenseStatus {
   unlimited: boolean;
   checkedAt: string | null;
   graceMode: boolean;
+  features?: LicenseFeatures;
 }
 
 export interface AdminLicenseInfo extends PublicLicenseStatus {
   expectedKey: string;
+  usage?: LicenseUsage;
 }
 
 export interface LicenseInvalidPayload {
@@ -46,6 +71,20 @@ const OFFLINE_PUBLIC_STATUS: PublicLicenseStatus = {
   unlimited: false,
   checkedAt: null,
   graceMode: false,
+  features: {
+    maxUsers: null,
+    minUsers: null,
+    demo: { active: false, days: null, remainingDays: null },
+    security: {
+      enabled: false,
+      ipRestriction: false,
+      allowedIps: [],
+      onlineVerification: false,
+      verificationPeriodDays: null,
+      macCheck: false,
+      maxDevices: null,
+    },
+  },
 };
 
 export function notifyLicenseInvalid(payload?: LicenseInvalidPayload) {

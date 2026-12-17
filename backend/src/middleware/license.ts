@@ -1,13 +1,24 @@
 import type { NextFunction, Request, RequestHandler, Response } from 'express';
-import type { LicenseService } from '../lib/licenseService.js';
+import { normalizeIp, type LicenseService } from '../lib/licenseService.js';
 import type { AuthRequest } from './auth.js';
 
 const LISANS_ADMIN_ROLLER = new Set(['ADMIN', 'SUPER_ADMIN', 'YONETICI', 'AJANS_ADMIN']);
 
+export function extractClientIp(req: Request): string {
+  const forwarded = req.headers['x-forwarded-for'];
+  const rawForwarded =
+    typeof forwarded === 'string'
+      ? forwarded
+      : Array.isArray(forwarded)
+        ? forwarded[0]
+        : '';
+  return normalizeIp(rawForwarded || req.ip || req.socket?.remoteAddress || '');
+}
+
 export function createLicenseGuard(service: LicenseService): RequestHandler {
-  return async (_req: Request, res: Response, next: NextFunction) => {
+  return async (req: Request, res: Response, next: NextFunction) => {
     try {
-      const status = await service.getStatus();
+      const status = await service.getStatus({ clientIp: extractClientIp(req) });
       if (status.enabled && !status.valid) {
         return res.status(403).json({
           code: 'LICENSE_INVALID',
@@ -26,6 +37,7 @@ export function createLicenseGuard(service: LicenseService): RequestHandler {
             unlimited: status.unlimited,
             checkedAt: status.checkedAt,
             graceMode: status.graceMode,
+            features: status.features,
           },
         });
       }
@@ -84,14 +96,7 @@ export function createActivateRateLimiter(
       }
     }
 
-    const forwarded = req.headers['x-forwarded-for'];
-    const forwardedIp =
-      typeof forwarded === 'string'
-        ? forwarded.split(',')[0]?.trim()
-        : Array.isArray(forwarded)
-          ? forwarded[0]?.trim()
-          : '';
-    const clientIp = forwardedIp || req.ip || req.socket?.remoteAddress || 'unknown';
+    const clientIp = extractClientIp(req) || 'unknown';
 
     const existing = attempts.get(clientIp);
     if (!existing || existing.resetAt <= nowMs) {

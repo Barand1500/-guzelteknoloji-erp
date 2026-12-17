@@ -764,3 +764,322 @@ test('HTTP rotalari: koruma, details metadata, refresh=1, activate, 409 aktif ko
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });
+
+test('Sablon ozellikleri tanimli degilken normal akis ve kullanici_sayisi=1 korunur, /api/sablonlar hatasi tolere edilir', async () => {
+  let currentTime = Date.parse('2026-06-01T10:00:00.000Z');
+  let sablonCallCount = 0;
+  let sablonFail = true;
+
+  const fetchMock: typeof fetch = async (input) => {
+    const url = String(input);
+    if (url.endsWith('/api/yetki/giris')) {
+      return jsonResponse({ basarili: true, token: 'jwt-tpl' });
+    }
+    if (url.endsWith('/api/sablonlar')) {
+      sablonCallCount += 1;
+      if (sablonFail) {
+        return jsonResponse({ mesaj: 'Sablon sunucu hatasi' }, 500);
+      }
+      return jsonResponse({
+        basarili: true,
+        veri: [
+          {
+            id: 99,
+            ozellikler: [],
+          },
+        ],
+      });
+    }
+    return jsonResponse({
+      basarili: true,
+      veri: [
+        {
+          durum: 'aktif',
+          domain: 'erp.guzelteknoloji.com',
+          lisans_anahtari: 'NO-FEAT-KEY',
+          sablon_id: 99,
+          kullanici_sayisi: 1,
+          suresiz: 1,
+        },
+      ],
+    });
+  };
+
+  const service = new LicenseService({
+    config: baseConfig({
+      authEmail: 'a@b.com',
+      authPassword: 'p',
+      expectedKey: 'NO-FEAT-KEY',
+    }),
+    storage: createMemoryStorage(),
+    fetchImpl: fetchMock,
+    now: () => currentTime,
+    getActiveStaffCount: async () => 12,
+  });
+
+  // /api/sablonlar hata verse bile normal akis bozulmaz ve varsayilan kullanici_sayisi: 1 limit olmaz
+  const s1 = await service.getStatus();
+  assert.equal(s1.valid, true);
+  assert.equal(s1.features.maxUsers, null);
+  assert.equal(s1.features.demo.active, false);
+  assert.equal(s1.features.security.enabled, false);
+  assert.equal((await service.checkStaffLimit()).allowed, true);
+  assert.equal(sablonCallCount, 1);
+
+  // Basarili bos sablon cevabi 5 dk boyunca onbelleklenir
+  sablonFail = false;
+  currentTime += 90_000;
+  const s2 = await service.getStatus({ forceRefresh: true });
+  assert.equal(s2.features.maxUsers, null);
+  assert.equal(sablonCallCount, 2);
+
+  currentTime += 120_000;
+  await service.getStatus({ forceRefresh: true });
+  assert.equal(sablonCallCount, 2);
+});
+
+test('Sablon ozellikleri: kullanici_sayisi limiti ve demo_suresi (Istanbul kalan gun) dogru hesaplanir', async () => {
+  // 2026-06-01T21:30:00Z -> Istanbul 2026-06-02
+  const currentTime = Date.parse('2026-06-01T21:30:00.000Z');
+  let templateFeatures: unknown[] = [];
+  let licRecord: Record<string, unknown> = {};
+
+  const fetchMock: typeof fetch = async (input) => {
+    const url = String(input);
+    if (url.endsWith('/api/yetki/giris')) {
+      return jsonResponse({ basarili: true, token: 'jwt-feat' });
+    }
+    if (url.endsWith('/api/sablonlar')) {
+      return jsonResponse({
+        basarili: true,
+        veri: [{ id: 50, ozellikler: templateFeatures }],
+      });
+    }
+    return jsonResponse({
+      basarili: true,
+      veri: [
+        {
+          durum: 'aktif',
+          domain: 'erp.guzelteknoloji.com',
+          lisans_anahtari: 'FEAT-KEY',
+          sablon_id: 50,
+          ...licRecord,
+        },
+      ],
+    });
+  };
+
+  let staffCount = 4;
+  const service = new LicenseService({
+    config: baseConfig({
+      authEmail: 'a@b.com',
+      authPassword: 'p',
+      expectedKey: 'FEAT-KEY',
+    }),
+    storage: createMemoryStorage(),
+    fetchImpl: fetchMock,
+    now: () => currentTime,
+    getActiveStaffCount: async () => staffCount,
+  });
+
+  // Sablon max=5, lisans kullanici_sayisi=1 -> maxUsers = 5
+  templateFeatures = [
+    { kod: 'kullanici_sayisi', deger: { min: 1, max: 5, ek_kullanici_fiyat: 100 } },
+    { kod: 'demo_suresi', deger: { gun: 14 } },
+  ];
+  licRecord = {
+    kullanici_sayisi: 1,
+    ek_kullanici: 0,
+    baslangic_tarihi: '2026-06-01',
+    bitis_tarihi: '2026-06-10',
+    suresiz: 0,
+  };
+
+  const s1 = await service.getStatus({ forceRefresh: true });
+  assert.equal(s1.valid, true);
+  assert.equal(s1.features.minUsers, 1);
+  assert.equal(s1.features.maxUsers, 5);
+  assert.equal(s1.features.demo.active, true);
+  assert.equal(s1.features.demo.days, 14);
+  assert.equal(s1.features.demo.remainingDays, 8); // 2026-06-10 - 2026-06-02 (Istanbul)
+  assert.equal((await service.checkStaffLimit()).allowed, true);
+
+  staffCount = 5;
+  const blocked = await service.checkStaffLimit();
+  assert.equal(blocked.allowed, false);
+  assert.equal(blocked.maxUsers, 5);
+  assert.equal(blocked.activeStaffCount, 5);
+  assert.equal(blocked.message, 'Lisans paketinizin maksimum kullanıcı sınırına (5) ulaştınız.');
+
+  // Lisansta kullanici_sayisi=3 + ek_kullanici=4 = 7, fakat sablon max=5 tavanini asmaz
+  service.invalidateCache();
+  licRecord = { ...licRecord, kullanici_sayisi: 3, ek_kullanici: 4, suresiz: 1 };
+  const s2 = await service.getStatus({ forceRefresh: true });
+  assert.equal(s2.features.maxUsers, 5);
+  // suresiz=1 iken demo pasif olur
+  assert.equal(s2.features.demo.active, false);
+
+  // Sablon max yokken kullanici_sayisi=3 + ek_kullanici=2 = 5 olur
+  service.invalidateCache();
+  templateFeatures = [{ kod: 'kullanici_sayisi', deger: { min: 1 } }];
+  licRecord = {
+    kullanici_sayisi: 3,
+    ek_kullanici: 2,
+    lisans_tipi_adi: 'Demo Lisans',
+    kullanim_gunu: 7,
+    suresiz: 1,
+  };
+  const s3 = await service.getStatus({ forceRefresh: true });
+  assert.equal(s3.features.maxUsers, 5);
+  assert.equal(s3.features.demo.active, true);
+  assert.equal(s3.features.demo.days, 7);
+});
+
+test('Sablon guvenlik ozelligi: dinamik dogrulama_periyot_gun toleransi ve IP kisitlama (fail-safe + localhost muaf)', async () => {
+  let currentTime = Date.parse('2026-06-01T10:00:00.000Z');
+  let remoteDown = false;
+  let allowedIpField = '203.0.113.10, 198.51.100.5';
+  let periodDays = 2;
+
+  const fetchMock: typeof fetch = async () => {
+    if (remoteDown) throw new Error('ECONNREFUSED');
+    return jsonResponse({
+      basarili: true,
+      erisim_var: true,
+      veri: {
+        musteri: { unvan: 'Guvenlik Firma' },
+        lisans: {
+          durum: 'aktif',
+          lisans_anahtari: 'SEC-KEY',
+          suresiz: 1,
+          ip_adresi: allowedIpField,
+          ozellikler: [
+            {
+              kod: 'guvenlik',
+              deger: {
+                ip_kisitlama: true,
+                online_dogrulama: true,
+                dogrulama_periyot_gun: periodDays,
+                mac_kontrolu: true,
+                max_cihaz: 3,
+              },
+            },
+          ],
+        },
+      },
+    });
+  };
+
+  const storage = createMemoryStorage({ expectedKey: 'SEC-KEY' });
+  const service = new LicenseService({
+    config: baseConfig({
+      apiKey: 'api-key',
+      cacheTtlSeconds: 60,
+      graceHours: 24,
+    }),
+    storage,
+    fetchImpl: fetchMock,
+    now: () => currentTime,
+    getActiveStaffCount: async () => 3,
+  });
+
+  const initial = await service.getStatus({ clientIp: '::ffff:203.0.113.10' });
+  assert.equal(initial.valid, true);
+  assert.equal(initial.features.security.enabled, true);
+  assert.equal(initial.features.security.ipRestriction, true);
+  assert.deepEqual(initial.features.security.allowedIps, ['203.0.113.10', '198.51.100.5']);
+  assert.equal(initial.features.security.verificationPeriodDays, 2);
+  assert.equal(initial.features.security.macCheck, true);
+  assert.equal(initial.features.security.maxDevices, 3);
+
+  // Localhost muaf
+  const localhostStatus = await service.getStatus({ clientIp: '127.0.0.1' });
+  assert.equal(localhostStatus.valid, true);
+
+  // Izinsiz IP engellenir
+  const blockedIp = await service.getStatus({ clientIp: '192.0.2.99' });
+  assert.equal(blockedIp.valid, false);
+  assert.equal(blockedIp.reason, 'IP_NOT_ALLOWED');
+  assert.equal(blockedIp.message, 'Bu IP adresinden erişime izin verilmiyor.');
+
+  // Dinamik tolerans: dogrulama_periyot_gun = 2 -> 48 saat tolerans (varsayilan 24 saatten uzun)
+  remoteDown = true;
+  currentTime += 30 * 60 * 60 * 1000;
+  const graceAt30h = await service.getStatus({ forceRefresh: true, clientIp: '203.0.113.10' });
+  assert.equal(graceAt30h.valid, true);
+  assert.equal(graceAt30h.graceMode, true);
+
+  // 49. saatte tolerans biter
+  currentTime += 19 * 60 * 60 * 1000;
+  const graceExpired = await service.getStatus({ forceRefresh: true, clientIp: '203.0.113.10' });
+  assert.equal(graceExpired.valid, false);
+
+  // dogrulama_periyot_gun = 0 -> 0 saat tolerans (sunucu dusunce aninda red)
+  remoteDown = false;
+  periodDays = 0;
+  allowedIpField = '';
+  const zeroPeriodOk = await service.getStatus({ forceRefresh: true, clientIp: '192.0.2.99' });
+  // ip_adresi bosken fail-safe: engellemez
+  assert.equal(zeroPeriodOk.valid, true);
+
+  remoteDown = true;
+  currentTime += 70_000;
+  const zeroPeriodDown = await service.getStatus({ forceRefresh: true });
+  assert.equal(zeroPeriodDown.valid, false);
+
+  // HTTP /public/license ve /license/info IP kontrolu + usage.activeStaffCount
+  remoteDown = false;
+  periodDays = 1;
+  allowedIpField = '198.51.100.5';
+  service.invalidateCache();
+
+  const mockAuth: RequestHandler = (req, _res, next) => {
+    (req as unknown as { kullanici?: { id: number; rol: string } }).kullanici = {
+      id: 1,
+      rol: 'YONETICI',
+    };
+    next();
+  };
+  const app = appOlustur({ licenseService: service, authMiddleware: mockAuth });
+  const server = await new Promise<ReturnType<typeof app.listen>>((resolve) => {
+    const s = app.listen(0, '127.0.0.1', () => resolve(s));
+  });
+
+  try {
+    const port = (server.address() as AddressInfo).port;
+    const base = `http://127.0.0.1:${port}`;
+
+    // x-forwarded-for ile izinsiz IP -> /public/license valid=false IP_NOT_ALLOWED, korumali uc 403
+    const pubBlocked = await fetch(`${base}/api/public/license`, {
+      headers: { 'x-forwarded-for': '192.0.2.55' },
+    });
+    const pubBlockedBody = (await pubBlocked.json()) as { valid: boolean; reason: string };
+    assert.equal(pubBlockedBody.valid, false);
+    assert.equal(pubBlockedBody.reason, 'IP_NOT_ALLOWED');
+
+    const apiBlocked = await fetch(`${base}/api/admin/sistem-ayarlari`, {
+      headers: { 'x-forwarded-for': '192.0.2.55' },
+    });
+    assert.equal(apiBlocked.status, 403);
+    const apiBlockedBody = (await apiBlocked.json()) as {
+      code?: string;
+      details?: { reason?: string };
+    };
+    assert.equal(apiBlockedBody.code, 'LICENSE_INVALID');
+    assert.equal(apiBlockedBody.details?.reason, 'IP_NOT_ALLOWED');
+
+    // Izinli IP ile /api/license/info -> 200 ve usage.activeStaffCount = 3
+    const infoRes = await fetch(`${base}/api/license/info`, {
+      headers: { 'x-forwarded-for': '198.51.100.5' },
+    });
+    assert.equal(infoRes.status, 200);
+    const infoBody = (await infoRes.json()) as {
+      usage?: { activeStaffCount: number };
+      features?: { security?: { ipRestriction: boolean } };
+    };
+    assert.equal(infoBody.usage?.activeStaffCount, 3);
+    assert.equal(infoBody.features?.security?.ipRestriction, true);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});

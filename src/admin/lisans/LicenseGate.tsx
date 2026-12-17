@@ -127,6 +127,15 @@ function resolveGateConfig(reason?: string | null): GateAppearance {
         varsayilanAciklama: 'Lisans sunucusu kimlik doğrulaması başarısız oldu.',
         anahtarFormuModu: 'yok',
       };
+    case 'IP_NOT_ALLOWED':
+      return {
+        ton: 'red',
+        ikon: 'shield-alert',
+        baslik: 'IP Erişim Kısıtlaması',
+        rozet: 'IP Kısıtlı',
+        varsayilanAciklama: 'Bu IP adresinden erişime izin verilmiyor.',
+        anahtarFormuModu: 'yok',
+      };
     case 'EXPIRED':
       return {
         ton: 'red',
@@ -307,6 +316,7 @@ function statusFromEventDetail(detail?: LicenseInvalidPayload): PublicLicenseSta
     unlimited: d?.unlimited ?? false,
     checkedAt: d?.checkedAt ?? new Date().toISOString(),
     graceMode: d?.graceMode ?? false,
+    features: d?.features,
   };
 }
 
@@ -321,6 +331,7 @@ export function LicenseGate({ children }: { children: ReactNode }) {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
   const [unlockVersion, setUnlockVersion] = useState(0);
+  const [demoBannerDismissed, setDemoBannerDismissed] = useState(false);
 
   const syncFromStatus = useCallback((status: PublicLicenseStatus) => {
     setLicenseStatus(status);
@@ -615,6 +626,41 @@ export function LicenseGate({ children }: { children: ReactNode }) {
           </DonenMaviCerceve>
         </div>
       </div>
+    );
+  }
+
+  const demoBilgisi = licenseStatus?.features?.demo;
+  const demoBandiGoster =
+    Boolean(licenseStatus?.enabled && licenseStatus?.valid && demoBilgisi?.active === true) &&
+    !demoBannerDismissed;
+
+  if (demoBandiGoster) {
+    const kalan = demoBilgisi?.remainingDays;
+    const demoMetni =
+      kalan === null || kalan === undefined
+        ? 'Demo Lisans'
+        : kalan <= 0
+          ? 'Demo Lisans — Son gün'
+          : `Demo Lisans — ${kalan} gün kaldı`;
+
+    return (
+      <Fragment key={unlockVersion}>
+        <div
+          role="status"
+          className="flex items-center justify-between gap-3 border-b border-amber-500/30 bg-amber-500/15 px-4 py-1.5 text-xs font-medium text-amber-600 dark:text-amber-300"
+        >
+          <span>{demoMetni}</span>
+          <button
+            type="button"
+            onClick={() => setDemoBannerDismissed(true)}
+            aria-label="Demo bildirimini kapat"
+            className="rounded px-1.5 py-0.5 text-sm leading-none opacity-75 transition-opacity hover:opacity-100"
+          >
+            ×
+          </button>
+        </div>
+        {children}
+      </Fragment>
     );
   }
 

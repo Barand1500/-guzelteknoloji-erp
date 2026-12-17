@@ -8,7 +8,7 @@ import { createAdminLicenseRouter, createPublicLicenseRouter } from './routes/li
 import authRouter from './routes/auth.js';
 import bildirimlerRouter from './routes/bildirimler.js';
 import eklentilerRouter from './routes/eklentiler.js';
-import kullanicilarRouter from './routes/kullanicilar.js';
+import { createKullanicilarRouter } from './routes/kullanicilar.js';
 import loglarRouter from './routes/loglar.js';
 import rollerRouter from './routes/roller.js';
 import sistemAyarlariRouter from './routes/sistem-ayarlari.js';
@@ -72,7 +72,7 @@ export function appOlustur(secenekler?: AppOlusturSecenekleri) {
 
   const admin = express.Router();
   admin.use('/auth', authRouter);
-  admin.use('/kullanicilar', kullanicilarRouter);
+  admin.use('/kullanicilar', createKullanicilarRouter(aktifLicenseService));
   admin.use('/roller', rollerRouter);
   admin.use('/sistem-ayarlari', sistemAyarlariRouter);
   admin.use('/loglar', loglarRouter);

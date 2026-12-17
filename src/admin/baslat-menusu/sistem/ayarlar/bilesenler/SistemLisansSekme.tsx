@@ -136,6 +136,31 @@ export function SistemLisansSekme() {
     ? [info.productName, info.packageName].filter(Boolean).join(' / ') || '—'
     : '—';
 
+  const maxUsers = info?.features?.maxUsers ?? null;
+  const activeStaffCount = info?.usage?.activeStaffCount ?? 0;
+  const userLimitReached = maxUsers !== null && activeStaffCount >= maxUsers;
+  const demoInfo = info?.features?.demo;
+  const securityInfo = info?.features?.security;
+  const securityRules: string[] = [];
+  if (securityInfo?.enabled) {
+    if (securityInfo.ipRestriction) {
+      securityRules.push(
+        securityInfo.allowedIps.length > 0
+          ? `IP Kısıtlama (${securityInfo.allowedIps.join(', ')})`
+          : 'IP Kısıtlama (IP tanımlı değil)'
+      );
+    }
+    if (securityInfo.onlineVerification) {
+      securityRules.push(
+        securityInfo.verificationPeriodDays !== null
+          ? `Online Doğrulama (${securityInfo.verificationPeriodDays} gün)`
+          : 'Online Doğrulama'
+      );
+    }
+    if (securityInfo.macCheck) securityRules.push('MAC Kontrolü');
+    if (securityInfo.maxDevices !== null) securityRules.push(`Maks. ${securityInfo.maxDevices} Cihaz`);
+  }
+
   return (
     <div className="space-y-5">
       {toast && (
@@ -199,6 +224,39 @@ export function SistemLisansSekme() {
                 {tarihFormatla(info.checkedAt, true)}
               </p>
             </div>
+            {maxUsers !== null && (
+              <div>
+                <p className="ap-muted text-xs">Kullanıcı Limiti</p>
+                <p
+                  className={`mt-0.5 text-sm font-medium ${
+                    userLimitReached ? 'text-amber-400' : 'ap-heading'
+                  }`}
+                >
+                  {activeStaffCount} / {maxUsers}
+                </p>
+              </div>
+            )}
+            {demoInfo?.active && (
+              <div>
+                <p className="ap-muted text-xs">Lisans Türü</p>
+                <p className="ap-heading mt-0.5 text-sm font-medium">
+                  Demo
+                  {demoInfo.remainingDays !== null
+                    ? ` (${demoInfo.remainingDays} gün kaldı)`
+                    : demoInfo.days !== null
+                      ? ` (${demoInfo.days} gün)`
+                      : ''}
+                </p>
+              </div>
+            )}
+            {securityInfo?.enabled && (
+              <div className="sm:col-span-2 lg:col-span-3">
+                <p className="ap-muted text-xs">Güvenlik Politikası</p>
+                <p className="ap-heading mt-0.5 text-sm font-medium">
+                  {securityRules.length > 0 ? securityRules.join(' · ') : 'Aktif'}
+                </p>
+              </div>
+            )}
           </div>
         </AdminPanelKarti>
       )}
