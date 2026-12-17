@@ -65,13 +65,16 @@ export function checkLicenseInvalidResponse(yanit: Response, veri: unknown): boo
   return false;
 }
 
-export async function getPublicLicenseStatus(): Promise<PublicLicenseStatus> {
+export async function getPublicLicenseStatus(options?: {
+  refresh?: boolean;
+}): Promise<PublicLicenseStatus> {
   if (BACKEND_YOK) {
     return OFFLINE_PUBLIC_STATUS;
   }
 
+  const query = options?.refresh ? '?refresh=1' : '';
   try {
-    const yanit = await fetch(`${API_URL}/public/license`);
+    const yanit = await fetch(`${API_URL}/public/license${query}`);
     if (!import.meta.env.PROD && yanit.status === 404) {
       return OFFLINE_PUBLIC_STATUS;
     }

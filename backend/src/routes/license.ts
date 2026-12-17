@@ -9,8 +9,9 @@ export function createPublicLicenseRouter(
 ) {
   const router = Router();
 
-  router.get('/', async (_req, res: Response) => {
-    const status = await service.getStatus();
+  router.get('/', async (req, res: Response) => {
+    const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+    const status = await service.getStatus({ forceRefresh });
     return res.json(status);
   });
 

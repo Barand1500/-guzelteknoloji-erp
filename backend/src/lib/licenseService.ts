@@ -200,11 +200,53 @@ function extractMeta(
   };
 }
 
+function normalizeStatus(raw: string | null): string {
+  if (!raw) return '';
+  return raw
+    .trim()
+    .toLowerCase()
+    .replace(/ı/g, 'i')
+    .replace(/ğ/g, 'g')
+    .replace(/ü/g, 'u')
+    .replace(/ş/g, 's')
+    .replace(/ö/g, 'o')
+    .replace(/ç/g, 'c')
+    .replace(/[\s_]+/g, '-');
+}
+
 function evaluateRecordTiming(
   lic: Record<string, unknown>,
   nowMs: number
 ): { ok: true } | { ok: false; reason: string; message: string } {
-  const status = (pickStr(lic, 'durum', 'status') ?? '').toLowerCase();
+  const status = normalizeStatus(pickStr(lic, 'durum', 'status'));
+  if (status === 'durduruldu') {
+    return {
+      ok: false,
+      reason: 'PAUSED',
+      message: 'Lisansınız geçici olarak durdurulmuştur.',
+    };
+  }
+  if (status === 'askida') {
+    return {
+      ok: false,
+      reason: 'SUSPENDED',
+      message: 'Lisansınız geçici olarak askıya alınmıştır.',
+    };
+  }
+  if (status === 'iptal' || status === 'silindi' || status === 'iptal-edildi') {
+    return {
+      ok: false,
+      reason: 'CANCELLED',
+      message: 'Lisansınız iptal edilmiştir.',
+    };
+  }
+  if (status === 'suresi-dolmus') {
+    return {
+      ok: false,
+      reason: 'EXPIRED',
+      message: 'Lisans süreniz dolmuştur. Devam etmek için lisansınızı yenileyin.',
+    };
+  }
   if (status && status !== 'aktif') {
     return {
       ok: false,
@@ -232,13 +274,22 @@ function evaluateRecordTiming(
       return {
         ok: false,
         reason: 'EXPIRED',
-        message: 'Lisans süresi dolmuş.',
+        message: 'Lisans süreniz dolmuştur. Devam etmek için lisansınızı yenileyin.',
       };
     }
   }
 
   return { ok: true };
 }
+
+const FAILURE_REASON_PRIORITY: Record<string, number> = {
+  PAUSED: 1,
+  SUSPENDED: 2,
+  NOT_STARTED: 3,
+  EXPIRED: 4,
+  CANCELLED: 5,
+  INACTIVE: 6,
+};
 
 export class LicenseService {
   private readonly cfg: LicenseConfig;
@@ -383,9 +434,13 @@ export class LicenseService {
     const expectedProductId = this.cfg.productId.trim();
     const expectedPackageId = this.cfg.packageId.trim();
 
-    let domainMatched = false;
-    let keyMatched = false;
-    let bestFailure: { reason: string; message: string; meta: LisansSonGecerliMeta } | null = null;
+    interface DomainMatchEntry {
+      isKeyMatch: boolean;
+      meta: LisansSonGecerliMeta;
+      timing: { ok: true } | { ok: false; reason: string; message: string };
+    }
+
+    const domainMatches: DomainMatchEntry[] = [];
 
     for (const rawItem of list) {
       const rec = asRecord(rawItem);
@@ -408,71 +463,68 @@ export class LicenseService {
         pickStr(rec, 'domain', 'alan_adi', 'alanAdi') ??
         pickStr(customer, 'domain', 'alan_adi', 'alanAdi');
       const recDomains = parseDomainList(rawDomain);
-      const isDomainMatch = recDomains.includes(domain);
+      if (!recDomains.includes(domain)) continue;
 
       const recKey = pickStr(rec, 'lisans_anahtari', 'lisansAnahtari', 'anahtar', 'key') ?? '';
-      const isKeyMatch = recKey === expectedKey;
-
-      if (isDomainMatch) domainMatched = true;
-      if (isKeyMatch) keyMatched = true;
-
-      if (!isDomainMatch || !isKeyMatch) continue;
-
       const meta = extractMeta(rec, customer, domain);
       const timing = evaluateRecordTiming(rec, nowMs);
-      if (timing.ok) {
+
+      domainMatches.push({
+        isKeyMatch: recKey === expectedKey,
+        meta,
+        timing,
+      });
+    }
+
+    if (domainMatches.length === 0) {
+      return {
+        reachable: true,
+        valid: false,
+        reason: 'NO_ACTIVE_LICENSE',
+        message: 'Bu alan adı için kayıtlı bir lisans bulunamadı.',
+        meta: emptyMeta(domain),
+      };
+    }
+
+    const keyMatches = domainMatches.filter((m) => m.isKeyMatch);
+    if (keyMatches.length > 0) {
+      const activeMatch = keyMatches.find((m) => m.timing.ok);
+      if (activeMatch) {
         return {
           reachable: true,
           valid: true,
           reason: 'OK',
           message: 'Lisans geçerli.',
-          meta,
+          meta: activeMatch.meta,
         };
       }
 
-      bestFailure = {
-        reason: timing.reason,
-        message: timing.message,
-        meta,
-      };
-    }
-
-    if (bestFailure) {
+      const failedMatches = keyMatches
+        .filter((m): m is DomainMatchEntry & { timing: { ok: false; reason: string; message: string } } => !m.timing.ok)
+        .sort(
+          (a, b) =>
+            (FAILURE_REASON_PRIORITY[a.timing.reason] ?? 99) -
+            (FAILURE_REASON_PRIORITY[b.timing.reason] ?? 99)
+        );
+      const chosen = failedMatches[0]!;
       return {
         reachable: true,
         valid: false,
-        reason: bestFailure.reason,
-        message: bestFailure.message,
-        meta: bestFailure.meta,
+        reason: chosen.timing.reason,
+        message: chosen.timing.message,
+        meta: chosen.meta,
       };
     }
 
-    if (domainMatched && !keyMatched) {
-      return {
-        reachable: true,
-        valid: false,
-        reason: 'KEY_MISMATCH',
-        message: 'Lisans anahtarı bu alan adı için kayıtlı lisansla eşleşmiyor.',
-        meta: emptyMeta(domain),
-      };
-    }
-
-    if (keyMatched && !domainMatched) {
-      return {
-        reachable: true,
-        valid: false,
-        reason: 'DOMAIN_MISMATCH',
-        message: 'Lisans anahtarı bu alan adına tanımlı değil.',
-        meta: emptyMeta(domain),
-      };
-    }
+    const preferredDomainMeta =
+      domainMatches.find((m) => m.timing.ok)?.meta ?? domainMatches[0]!.meta;
 
     return {
       reachable: true,
       valid: false,
-      reason: 'LICENSE_NOT_FOUND',
-      message: 'Geçerli bir lisans kaydı bulunamadı.',
-      meta: emptyMeta(domain),
+      reason: 'KEY_MISMATCH',
+      message: 'Lisans anahtarı bu alan adı için kayıtlı lisansla eşleşmiyor.',
+      meta: preferredDomainMeta,
     };
   }
 
@@ -497,6 +549,16 @@ export class LicenseService {
     }
 
     const data = asRecord(body);
+    if (status === 401 || status === 403) {
+      return {
+        reachable: true,
+        valid: false,
+        reason: 'API_KEY_INVALID',
+        message: pickStr(data, 'mesaj', 'message') ?? 'Lisans API anahtarı geçersiz.',
+        meta: emptyMeta(domain),
+      };
+    }
+
     const veri = asRecord(data?.veri);
     const musteri = asRecord(veri?.musteri);
     const lisans = asRecord(veri?.lisans);
@@ -508,12 +570,25 @@ export class LicenseService {
       data?.erisim_var !== true ||
       !lisans
     ) {
+      const meta = extractMeta(lisans, musteri, domain);
+      if (lisans) {
+        const timing = evaluateRecordTiming(lisans, this.now());
+        if (!timing.ok) {
+          return {
+            reachable: true,
+            valid: false,
+            reason: timing.reason,
+            message: timing.message,
+            meta,
+          };
+        }
+      }
       return {
         reachable: true,
         valid: false,
-        reason: 'ACCESS_DENIED',
+        reason: 'NO_ACTIVE_LICENSE',
         message: pickStr(data, 'mesaj', 'message') ?? 'Bu alan adı için geçerli lisans bulunamadı.',
-        meta: extractMeta(lisans, musteri, domain),
+        meta,
       };
     }
 

@@ -237,13 +237,116 @@ test('Mod A: suresi dolmus, pasif veya baslangici gelmemis lisansi reddeder, sur
   assert.equal(unlimitedRes.unlimited, true);
 });
 
+test('Mod A: PAUSED, SUSPENDED, CANCELLED, EXPIRED, KEY_MISMATCH, NO_ACTIVE_LICENSE ve expectedKey onceligi', async () => {
+  const currentTime = Date.parse('2026-06-01T10:00:00.000Z');
+  let records: unknown[] = [];
+
+  const fetchMock: typeof fetch = async (input) => {
+    const url = String(input);
+    if (url.endsWith('/api/yetki/giris')) {
+      return jsonResponse({ basarili: true, token: 'jwt-1' });
+    }
+    return jsonResponse({ basarili: true, veri: records });
+  };
+
+  const service = new LicenseService({
+    config: baseConfig({
+      authEmail: 'a@b.com',
+      authPassword: 'p',
+      expectedKey: 'K1',
+    }),
+    storage: createMemoryStorage(),
+    fetchImpl: fetchMock,
+    now: () => currentTime,
+  });
+
+  const ortakMeta = {
+    domain: 'erp.guzelteknoloji.com',
+    lisans_anahtari: 'K1',
+    baslangic_tarihi: '2026-01-01',
+    bitis_tarihi: '2026-12-31',
+    suresiz: 0,
+    musteri: { unvan: 'Örnek Firma A.Ş.' },
+    urun: { id: 1, ad: 'GT ERP' },
+    paket: { id: 2, ad: 'Kurumsal' },
+  };
+
+  // PAUSED (durduruldu)
+  records = [{ ...ortakMeta, durum: 'durduruldu' }];
+  const paused = await service.getStatus({ forceRefresh: true });
+  assert.equal(paused.valid, false);
+  assert.equal(paused.reason, 'PAUSED');
+  assert.equal(paused.message, 'Lisansınız geçici olarak durdurulmuştur.');
+  assert.equal(paused.companyName, 'Örnek Firma A.Ş.');
+  assert.equal(paused.productName, 'GT ERP');
+  assert.equal(paused.packageName, 'Kurumsal');
+  assert.equal(paused.domain, 'erp.guzelteknoloji.com');
+  assert.equal(paused.startsAt, '2026-01-01');
+  assert.equal(paused.expiresAt, '2026-12-31');
+
+  // SUSPENDED (askida)
+  records = [{ ...ortakMeta, durum: 'askida' }];
+  const suspended = await service.getStatus({ forceRefresh: true });
+  assert.equal(suspended.valid, false);
+  assert.equal(suspended.reason, 'SUSPENDED');
+  assert.equal(suspended.message, 'Lisansınız geçici olarak askıya alınmıştır.');
+  assert.equal(suspended.companyName, 'Örnek Firma A.Ş.');
+
+  // CANCELLED (iptal / silindi)
+  records = [{ ...ortakMeta, durum: 'iptal' }];
+  const cancelled1 = await service.getStatus({ forceRefresh: true });
+  assert.equal(cancelled1.valid, false);
+  assert.equal(cancelled1.reason, 'CANCELLED');
+  assert.equal(cancelled1.message, 'Lisansınız iptal edilmiştir.');
+
+  records = [{ ...ortakMeta, durum: 'silindi' }];
+  const cancelled2 = await service.getStatus({ forceRefresh: true });
+  assert.equal(cancelled2.reason, 'CANCELLED');
+
+  // EXPIRED (suresi-dolmus durumu)
+  records = [{ ...ortakMeta, durum: 'suresi-dolmus' }];
+  const expiredStatus = await service.getStatus({ forceRefresh: true });
+  assert.equal(expiredStatus.valid, false);
+  assert.equal(expiredStatus.reason, 'EXPIRED');
+  assert.equal(
+    expiredStatus.message,
+    'Lisans süreniz dolmuştur. Devam etmek için lisansınızı yenileyin.'
+  );
+  assert.equal(expiredStatus.expiresAt, '2026-12-31');
+
+  // Ayni domainde iptal edilmis eski kayit + K1 ile eslesen durdurulmus kayit -> K1 onceliklendirilir
+  records = [
+    { ...ortakMeta, lisans_anahtari: 'ESKI-KEY', durum: 'iptal' },
+    { ...ortakMeta, lisans_anahtari: 'K1', durum: 'durduruldu' },
+  ];
+  const prioritized = await service.getStatus({ forceRefresh: true });
+  assert.equal(prioritized.reason, 'PAUSED');
+
+  // Domain eslesiyor ama expectedKey hicbir kayitta yok -> KEY_MISMATCH + meta doner
+  records = [{ ...ortakMeta, lisans_anahtari: 'BASKA-KEY', durum: 'aktif' }];
+  const mismatch = await service.getStatus({ forceRefresh: true });
+  assert.equal(mismatch.valid, false);
+  assert.equal(mismatch.reason, 'KEY_MISMATCH');
+  assert.equal(mismatch.companyName, 'Örnek Firma A.Ş.');
+
+  // Domain eslesen kayit yoksa -> NO_ACTIVE_LICENSE
+  records = [{ ...ortakMeta, domain: 'baska-site.com', durum: 'aktif' }];
+  const noLic = await service.getStatus({ forceRefresh: true });
+  assert.equal(noLic.valid, false);
+  assert.equal(noLic.reason, 'NO_ACTIVE_LICENSE');
+});
+
 test('Mod B: x-api-key ve expectedKey karsilastirmasi ile dogrular, DB expectedKey onceliklidir', async () => {
   let capturedHeaders: Record<string, string> | undefined;
   let capturedBody: Record<string, unknown> | undefined;
+  let responseStatus = 200;
 
   const fetchMock: typeof fetch = async (_input, init) => {
     capturedHeaders = init?.headers as Record<string, string>;
     capturedBody = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+    if (responseStatus === 401) {
+      return jsonResponse({ basarili: false, mesaj: 'API anahtari gecersiz' }, 401);
+    }
     return jsonResponse({
       basarili: true,
       erisim_var: true,
@@ -290,6 +393,12 @@ test('Mod B: x-api-key ve expectedKey karsilastirmasi ile dogrular, DB expectedK
   const mismatch = await service.getStatus({ forceRefresh: true });
   assert.equal(mismatch.valid, false);
   assert.equal(mismatch.reason, 'KEY_MISMATCH');
+
+  // 401 donerse API_KEY_INVALID verir
+  responseStatus = 401;
+  const apiKeyInvalid = await service.getStatus({ forceRefresh: true });
+  assert.equal(apiKeyInvalid.valid, false);
+  assert.equal(apiKeyInvalid.reason, 'API_KEY_INVALID');
 });
 
 test('Grace mode: gecici sunucu cokmesinde 24 saat tolerans verir, acik redde vermez', async () => {
@@ -479,25 +588,31 @@ test('DB grace period 15 dk throttling ile yazilir ve sunucu restart sonrasi dev
   assert.equal(storage.getWriteCount(), 3);
 });
 
-test('HTTP rotalari: koruma, activate, 409 aktif koruma, rate limit ve admin role kontrolu', async () => {
+test('HTTP rotalari: koruma, details metadata, refresh=1, activate, 409 aktif koruma, rate limit ve admin role kontrolu', async () => {
   let remoteKey = 'DOGRU-KEY';
-  const storage = createMemoryStorage();
+  let remoteLicenseStatus = 'durduruldu';
+  const storage = createMemoryStorage({ expectedKey: 'DOGRU-KEY' });
   const service = new LicenseService({
     config: baseConfig({
       apiKey: 'api-key',
       expectedKey: 'YANLIS-KEY',
+      cacheTtlSeconds: 60,
     }),
     storage,
     fetchImpl: async () =>
       jsonResponse({
         basarili: true,
-        erisim_var: true,
+        erisim_var: remoteLicenseStatus === 'aktif',
         veri: {
           musteri: { unvan: 'HTTP Test Firma' },
           lisans: {
-            durum: 'aktif',
+            durum: remoteLicenseStatus,
             lisans_anahtari: remoteKey,
-            suresiz: 1,
+            baslangic_tarihi: '2026-01-01',
+            bitis_tarihi: '2026-12-31',
+            suresiz: 0,
+            urun: { ad: 'GT ERP' },
+            paket: { ad: 'Pro' },
           },
         },
       }),
@@ -530,15 +645,37 @@ test('HTTP rotalari: koruma, activate, 409 aktif koruma, rate limit ve admin rol
     assert.equal(pubRes.status, 200);
     const pubBody = (await pubRes.json()) as Record<string, unknown>;
     assert.equal(pubBody.valid, false);
+    assert.equal(pubBody.reason, 'PAUSED');
+    assert.equal(pubBody.companyName, 'HTTP Test Firma');
     assert.equal('expectedKey' in pubBody, false);
     assert.equal('apiKey' in pubBody, false);
 
-    // Korumali uc lisans gecersizken 403 LICENSE_INVALID doner
+    // Korumali uc lisans gecersizken 403 LICENSE_INVALID ve details metadata doner
     const blockedRes = await fetch(`${base}/api/admin/sistem-ayarlari`);
     assert.equal(blockedRes.status, 403);
-    const blockedBody = (await blockedRes.json()) as { code?: string; details?: unknown };
+    const blockedBody = (await blockedRes.json()) as {
+      code?: string;
+      details?: Record<string, unknown>;
+    };
     assert.equal(blockedBody.code, 'LICENSE_INVALID');
-    assert.ok(blockedBody.details);
+    assert.equal(blockedBody.details?.reason, 'PAUSED');
+    assert.equal(blockedBody.details?.companyName, 'HTTP Test Firma');
+    assert.equal(blockedBody.details?.productName, 'GT ERP');
+    assert.equal(blockedBody.details?.packageName, 'Pro');
+
+    // Uzak sunucuda durum aktif edilince ?refresh=1 onbellegi atlayip aninda acar
+    remoteLicenseStatus = 'aktif';
+    const cachedStillPaused = await fetch(`${base}/api/public/license`);
+    assert.equal(((await cachedStillPaused.json()) as { valid: boolean }).valid, false);
+
+    const refreshedNowActive = await fetch(`${base}/api/public/license?refresh=1`);
+    const refreshedBody = (await refreshedNowActive.json()) as { valid: boolean; reason: string };
+    assert.equal(refreshedBody.valid, true);
+    assert.equal(refreshedBody.reason, 'OK');
+
+    // Tekrar gecersiz duruma alip aktivasyon testlerini calistir
+    remoteLicenseStatus = 'iptal';
+    await fetch(`${base}/api/public/license?refresh=1`);
 
     // Gecersiz aktivasyon kaydetmez
     const badAct = await fetch(`${base}/api/public/license/activate`, {
@@ -547,9 +684,10 @@ test('HTTP rotalari: koruma, activate, 409 aktif koruma, rate limit ve admin rol
       body: JSON.stringify({ expectedKey: 'HATALI' }),
     });
     assert.equal(badAct.status, 400);
-    assert.equal(storage.getRaw(), null);
+    assert.equal(storage.getRaw()?.expectedKey, 'DOGRU-KEY');
 
     // Gecerli aktivasyon kaydeder ve korumali uclari acar
+    remoteLicenseStatus = 'aktif';
     const goodAct = await fetch(`${base}/api/public/license/activate`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
